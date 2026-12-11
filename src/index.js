@@ -47,6 +47,9 @@ function json(data, status = 200, extra = {}) {
   const headers = new Headers(extra);
   headers.set("content-type", "application/json; charset=utf-8");
   headers.set("cache-control", "no-store");
+  if (status === 404 && !headers.has("x-robots-tag")) {
+    headers.set("x-robots-tag", "noindex, follow");
+  }
   securityHeaders(headers);
   return new Response(JSON.stringify(data), { status, headers });
 }
@@ -498,35 +501,133 @@ async function handleDesk(request, env, path) {
   return json({ ok: false, error: "Not found." }, 404);
 }
 
+function buildOrgGraph(origin) {
+  return [
+    {
+      "@type": "Organization",
+      "@id": "https://techclick.in/#org",
+      name: "Techclick Infosec Pvt Ltd",
+      url: "https://techclick.in/",
+      email: "support@techclick.in",
+      telephone: "+91-92772-29456",
+    },
+    {
+      "@type": "WebSite",
+      "@id": `${origin}/#site`,
+      name: "Techclick Mentor Desk",
+      url: `${origin}/`,
+      publisher: { "@id": "https://techclick.in/#org" },
+      inLanguage: "en",
+    },
+  ];
+}
+
+function ssrShell(h1, lead, extra = "") {
+  return `<header class="site-head"><div class="wrap"><a href="/">Techclick Mentor Desk</a><nav aria-label="Main"><a href="/mentors">Mentors</a> · <a href="/enroll">Enroll</a> · <a href="/join">Become a mentor</a> · <a href="/how">How pay works</a></nav></div></header><main id="main" class="wrap"><h1>${escapeHtml(h1)}</h1><p>${escapeHtml(lead)}</p>${extra}</main>`;
+}
+
 async function pageFor(url, env) {
-  if (PAGES[url.pathname]) return { ...PAGES[url.pathname], status: 200, canonical: url.origin + url.pathname };
+  const origin = url.origin;
+  if (PAGES[url.pathname]) {
+    const p = PAGES[url.pathname];
+    const canonical = origin + url.pathname;
+    if (url.pathname === "/desk") {
+      return {
+        ...p,
+        status: 200,
+        canonical,
+        xRobotsTag: "noindex, nofollow",
+        ssrBody: ssrShell("Mentor Desk", "Private operator desk for Techclick."),
+        jsonLd: null,
+      };
+    }
+    const graph = [
+      ...buildOrgGraph(origin),
+      {
+        "@type": url.pathname === "/mentors" ? "CollectionPage" : "WebPage",
+        name: p.title,
+        description: p.description,
+        url: canonical,
+        isPartOf: { "@id": `${origin}/#site` },
+        publisher: { "@id": "https://techclick.in/#org" },
+      },
+    ];
+    if (url.pathname === "/" || url.pathname === "/enroll") {
+      graph.push({
+        "@type": "Course",
+        name: "1-on-1 Networking & Cybersecurity Mentorship",
+        description: p.description,
+        url: canonical,
+        provider: { "@id": "https://techclick.in/#org" },
+        inLanguage: "en",
+      });
+    }
+    const extra = `<p>Tracks covered: ${escapeHtml(TRACKS.join(", "))}. Pick a mentor for a weekly or monthly 1-on-1 seat, or apply to teach and keep 80% of every seat.</p><p><a href="/mentors">Browse live mentors</a> · <a href="/enroll">Request a mentor seat</a> · <a href="/join">Apply to mentor</a> · <a href="/how">How payouts work</a></p>`;
+    return {
+      ...p,
+      status: 200,
+      canonical,
+      ssrBody: ssrShell(p.title, p.description, extra),
+      jsonLd: { "@context": "https://schema.org", "@graph": graph },
+    };
+  }
   const match = url.pathname.match(/^\/m\/([a-z0-9-]{2,60})$/);
   if (match) {
     const row = await env.DB.prepare(
-      "SELECT name, headline FROM mentors WHERE slug = ? AND status = 'live' AND show_profile = 1",
+      "SELECT name, headline, bio, tracks, years, city, languages, weekly_inr, monthly_inr FROM mentors WHERE slug = ? AND status = 'live' AND show_profile = 1",
     ).bind(match[1]).first();
     if (!row) {
       return {
         title: "Mentor not on the desk",
         description: "That mentor page is not live.",
-        robots: "noindex, nofollow",
+        robots: "noindex, follow",
+        xRobotsTag: "noindex, follow",
         status: 404,
-        canonical: url.origin + "/mentors",
+        canonical: "",
+        ssrBody: ssrShell("Mentor not found", "That mentor page is not live on Techclick Mentor Desk.", `<p><a href="/mentors">Browse live mentors</a> · <a href="/">Return home</a></p>`),
+        jsonLd: null,
       };
     }
+    const canonical = origin + url.pathname;
+    let tracks = [];
+    try { tracks = JSON.parse(row.tracks || "[]"); } catch { tracks = []; }
+    const trackText = Array.isArray(tracks) && tracks.length ? tracks.join(", ") : "Networking & Security";
+    const extra = `<p>${escapeHtml(row.bio || "")}</p><p>Tracks: ${escapeHtml(trackText)} · Experience: ${escapeHtml(String(row.years || ""))} years · Weekly seat: INR ${escapeHtml(String(row.weekly_inr || ""))} · Monthly seat: INR ${escapeHtml(String(row.monthly_inr || ""))}.</p><p><a href="/enroll">Enroll with ${escapeHtml(row.name)}</a> · <a href="/mentors">All mentors</a></p>`;
     return {
       title: `${row.name} — mentor on Techclick`,
       description: row.headline,
       status: 200,
-      canonical: url.origin + url.pathname,
+      canonical,
+      ssrBody: ssrShell(row.name, row.headline, extra),
+      jsonLd: {
+        "@context": "https://schema.org",
+        "@graph": [
+          ...buildOrgGraph(origin),
+          {
+            "@type": "Course",
+            name: `1-on-1 Mentorship with ${row.name}`,
+            description: row.headline,
+            url: canonical,
+            provider: { "@id": "https://techclick.in/#org" },
+            inLanguage: "en",
+            offers: [
+              { "@type": "Offer", name: "Weekly mentor seat", price: String(row.weekly_inr), priceCurrency: "INR", availability: "https://schema.org/InStock", url: canonical },
+              { "@type": "Offer", name: "Monthly mentor seat", price: String(row.monthly_inr), priceCurrency: "INR", availability: "https://schema.org/InStock", url: canonical },
+            ],
+          },
+        ],
+      },
     };
   }
   return {
     title: "Page not on Mentor Desk",
     description: "That page is not on the Techclick Mentor Desk.",
-    robots: "noindex, nofollow",
+    robots: "noindex, follow",
+    xRobotsTag: "noindex, follow",
     status: 404,
-    canonical: url.origin + "/",
+    canonical: "",
+    ssrBody: ssrShell("Page not found", "That page does not exist on Techclick Mentor Desk.", `<p><a href="/">Mentor Desk home</a> · <a href="/mentors">Browse mentors</a> · <a href="/enroll">Enroll</a></p>`),
+    jsonLd: null,
   };
 }
 
@@ -537,16 +638,24 @@ async function htmlResponse(env, url) {
   const asset = await env.ASSETS.fetch(assetUrl);
   if (!asset.ok) return json({ ok: false, error: "Desk page did not load." }, 502);
   const meta = await pageFor(url, env);
+  const canonicalTag = meta.canonical ? `<link rel="canonical" href="${escapeHtml(meta.canonical)}">` : "";
+  const jsonLdTag = meta.jsonLd
+    ? `<script type="application/ld+json">${JSON.stringify(meta.jsonLd).replace(/</g, "\\u003c")}</script>`
+    : "";
   let html = await asset.text();
   html = html
     .replaceAll("{{TITLE}}", escapeHtml(meta.title))
     .replaceAll("{{DESCRIPTION}}", escapeHtml(meta.description))
-    .replaceAll("{{CANONICAL}}", escapeHtml(meta.canonical))
+    .replaceAll("{{CANONICAL_TAG}}", canonicalTag)
+    .replaceAll("{{OG_URL}}", escapeHtml(meta.canonical || url.origin + "/"))
     .replaceAll("{{ROBOTS}}", escapeHtml(meta.robots || "index, follow"))
-    .replaceAll("{{ORIGIN}}", escapeHtml(url.origin));
+    .replaceAll("{{ORIGIN}}", escapeHtml(url.origin))
+    .replaceAll("{{JSONLD}}", jsonLdTag)
+    .replaceAll("{{SSR_BODY}}", meta.ssrBody || "");
   const headers = new Headers();
   headers.set("content-type", "text/html; charset=utf-8");
-  headers.set("cache-control", "no-cache");
+  headers.set("cache-control", meta.status === 404 ? "no-store" : "no-cache");
+  if (meta.xRobotsTag) headers.set("x-robots-tag", meta.xRobotsTag);
   securityHeaders(headers);
   return new Response(html, { status: meta.status, headers });
 }
@@ -557,7 +666,17 @@ async function assetResponse(url, env) {
   const asset = await env.ASSETS.fetch(assetUrl);
   const headers = new Headers(asset.headers);
   securityHeaders(headers);
-  if (asset.ok) headers.set("cache-control", "public, max-age=300");
+  if (url.pathname === "/sitemap.xml") {
+    headers.set("content-type", "application/xml; charset=utf-8");
+    headers.set("cache-control", "public, max-age=3600");
+  } else if (url.pathname === "/robots.txt") {
+    headers.set("content-type", "text/plain; charset=utf-8");
+    headers.set("cache-control", "public, max-age=3600");
+  } else if (asset.ok) {
+    headers.set("cache-control", "public, max-age=300");
+  } else if (asset.status === 404) {
+    headers.set("x-robots-tag", "noindex, follow");
+  }
   return new Response(asset.body, { status: asset.status, headers });
 }
 
@@ -565,16 +684,26 @@ export default {
   async fetch(request, env) {
     const url = new URL(request.url);
     try {
-      if (url.pathname === "/m/ram-dixit" || url.pathname === "/api/mentors/ram-dixit") {
-        url.pathname = url.pathname.replace("ram-dixit", "techclick-expert");
-        return Response.redirect(url.toString(), 308);
+      const trimmedPath = url.pathname.length > 1 ? url.pathname.replace(/\/+$/, "") : url.pathname;
+      if (trimmedPath === "/m/ram-dixit" || trimmedPath === "/api/mentors/ram-dixit") {
+        url.pathname = trimmedPath.replace("ram-dixit", "techclick-expert");
+        return new Response(null, {
+          status: 301,
+          headers: { location: url.toString(), "cache-control": "public, max-age=86400" },
+        });
       }
       if (url.pathname.length > 1 && url.pathname.endsWith("/")) {
-        url.pathname = url.pathname.replace(/\/+$/, "");
-        return Response.redirect(url.toString(), 308);
+        url.pathname = trimmedPath;
+        return new Response(null, {
+          status: 301,
+          headers: { location: url.toString(), "cache-control": "public, max-age=86400" },
+        });
       }
-      if (request.method === "GET" && url.pathname === "/index.html") {
-        return Response.redirect(new URL("/", url.origin).toString(), 308);
+      if ((request.method === "GET" || request.method === "HEAD") && url.pathname === "/index.html") {
+        return new Response(null, {
+          status: 301,
+          headers: { location: new URL("/", url.origin).toString(), "cache-control": "public, max-age=86400" },
+        });
       }
       if (url.pathname.startsWith("/api/")) return await handleApi(request, env, url);
       if (request.method !== "GET" && request.method !== "HEAD") {

@@ -61,7 +61,7 @@ function securityHeaders(headers) {
   headers.set("permissions-policy", "camera=(), microphone=(), geolocation=()");
   headers.set(
     "content-security-policy",
-    "default-src 'self'; img-src 'self' data:; style-src 'self' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; script-src 'self'; connect-src 'self'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'; object-src 'none'",
+    "default-src 'self'; img-src 'self' data:; style-src 'self' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; script-src 'self' https://stats.techclick.in; connect-src 'self' https://stats.techclick.in; base-uri 'self'; form-action 'self'; frame-ancestors 'none'; object-src 'none'",
   );
 }
 
